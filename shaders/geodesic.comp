@@ -1,0 +1,738 @@
+#version 450 core
+
+/* ============================================================================
+ * Shader: shaders/geodesic.comp
+ * Purpose: Primary General Relativistic Null Geodesic Ray-Tracer, Volumetric
+ *          Radiative Transfer Integrator, and Relativistic Planet / Core-Energy
+ *          Renderer — Optimized for NVIDIA GeForce RTX 3050 Laptop GPU.
+ * ============================================================================ */
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(rgba16f, binding = 0) writeonly uniform image2D u_out_hdr;
+layout(rgba16f, binding = 1) readonly  uniform image2D u_prev_hdr;
+
+layout(binding = 0) uniform sampler3D   u_vol_primary;
+layout(binding = 1) uniform sampler3D   u_vol_detail;
+layout(binding = 2) uniform samplerCube u_skybox_cube;
+layout(binding = 3) uniform sampler2D   u_blackbody_lut;
+
+layout(std140, binding = 0) uniform BlackHoleUBO {
+    vec4  cam_pos;        /* xyz: position, w: elapsed_time */
+    vec4  cam_forward;    /* xyz: forward,  w: tan(fov_y/2) */
+    vec4  cam_right;      /* xyz: right,    w: aspect       */
+    vec4  cam_up;         /* xyz: up,       w: cam_beta     */
+    vec4  cam_vel_dir;    /* xyz: vel_dir,  w: cam_gamma    */
+    vec4  metric_params;  /* x: M, y: r_s,  z: a*, w: a     */
+    vec4  radii_params;   /* x: r_+, y: r_ph, z: r_isco, w: 0 */
+    vec4  disk_params;    /* x: r_in, y: r_out, z: H, w: density */
+    vec4  thermal_params; /* x: T_peak, y: step_base, z: frame_idx, w: blend */
+    ivec4 flags;          /* x: max_steps, y: bitflags, z: W, w: H */
+} ubo;
+
+/* ============================================================================
+ * Planet Data SSBO — General Relativistic Planet & Energetic Core Engine
+ * Each planet is 128 bytes (8 x vec4) for cache-line alignment.
+ * ============================================================================ */
+struct PlanetData {
+    vec4 pos_radius;      /* xyz: position, w: visual_radius        */
+    vec4 surface_color;   /* rgb: albedo, w: glow_intensity         */
+    vec4 glow_color;      /* rgb: thermal emission, w: surf_temp_k  */
+    vec4 atmo_color;      /* rgb: atmosphere, w: atmo_height_frac   */
+    vec4 vel_disruption;  /* xyz: velocity, w: disruption[0..1]     */
+    vec4 physics_data;    /* x: time_dilation, y: redshift_z,       */
+                          /* z: ring_opacity, w: flags (as float)   */
+    vec4 core_tidal_data; /* x: core_temp_k, y: spaghettification,  */
+                          /* z: core_radius_frac, w: planet_type    */
+    vec4 reserved_1;      /* x: proper_time, y: roche_limit, z: E_c */
+};
+
+layout(std430, binding = 1) readonly buffer PlanetSSBO {
+    PlanetData planets[];
+} planet_buf;
+
+uniform int u_planet_count;
+
+#define FLAG_BEAMING     (1 << 0)
+#define FLAG_REDSHIFT    (1 << 1)
+#define FLAG_ABERRATION  (1 << 2)
+#define FLAG_KERR_SPIN   (1 << 3)
+#define FLAG_PHOTON_RING (1 << 4)
+
+const float PI = 3.14159265358979323846;
+
+/* Fast Interleaved Gradient Noise (Jimenez 2014) */
+float interleaved_gradient_noise(vec2 pixel_coord, float frame_idx) {
+    vec2 p = pixel_coord + 5.588238 * mod(frame_idx, 64.0);
+    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+}
+
+/* Halton-like sub-pixel jitter for temporal anti-aliasing when stationary */
+vec2 subpixel_taa_jitter(float frame_idx) {
+    if (frame_idx < 0.5) {
+        return vec2(0.0);
+    }
+    float f = mod(frame_idx, 16.0);
+    float jx = fract(sin(f * 12.9898) * 43758.5453) - 0.5;
+    float jy = fract(cos(f * 78.2330) * 29481.1357) - 0.5;
+    return vec2(jx, jy) * 0.65;
+}
+
+/* Simple 3D value noise for planetary continents, clouds, and core magma fissures */
+float hash31(vec3 p) {
+    p = fract(p * vec3(443.897, 441.423, 437.195));
+    p += dot(p, p.yzx + 19.19);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3d(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), f.x),
+            mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
+        mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
+            mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y),
+        f.z
+    );
+}
+
+/* ----------------------------------------------------------------------------
+ * General Relativistic Geodesic Acceleration a_GR(x, k) = dk / d_lambda
+ * Combines exact Schwarzschild 1/r^5 curvature with Kerr frame-dragging (a > 0)
+ * ---------------------------------------------------------------------------- */
+vec3 compute_geodesic_accel(vec3 pos, vec3 k_dir, float rs, float a_kerr, bool use_kerr) {
+    float r2     = max(dot(pos, pos), 1e-4);
+    float inv_r  = inversesqrt(r2);
+    float inv_r2 = inv_r * inv_r;
+    float inv_r3 = inv_r2 * inv_r;
+    float inv_r5 = inv_r3 * inv_r2;
+
+    vec3  L_vec = cross(pos, k_dir);
+    float h2    = dot(L_vec, L_vec);
+
+    vec3 accel = (-1.5 * rs * h2 * inv_r5) * pos;
+
+    if (use_kerr && a_kerr > 1e-4) {
+        const vec3 spin_axis = vec3(0.0, 1.0, 0.0);
+        float z_proj = pos.y;
+
+        vec3 frame_drag = (2.0 * rs * a_kerr * inv_r3)
+                        * (cross(k_dir, spin_axis) - (3.0 * z_proj * inv_r2) * L_vec);
+
+        float a2 = a_kerr * a_kerr;
+        vec3 quadrupole = (-1.5 * rs * a2 * inv_r5)
+                        * ((1.0 - 5.0 * z_proj * z_proj * inv_r2) * pos + 2.0 * z_proj * spin_axis);
+
+        accel += frame_drag + quadrupole;
+    }
+
+    return accel;
+}
+
+/* ----------------------------------------------------------------------------
+ * 4th-Order Runge-Kutta (RK4) Step on State Vector Y = (pos, k_dir)
+ * ---------------------------------------------------------------------------- */
+void step_geodesic_adaptive(
+    inout vec3 pos,
+    inout vec3 k_dir,
+    float dt,
+    float r_cur,
+    float rs,
+    float a_kerr,
+    bool use_kerr
+) {
+    if (r_cur < 4.5 * rs) {
+        vec3 dx1 = k_dir;
+        vec3 dk1 = compute_geodesic_accel(pos, k_dir, rs, a_kerr, use_kerr);
+
+        vec3 p2  = pos   + 0.5 * dt * dx1;
+        vec3 k2  = k_dir + 0.5 * dt * dk1;
+        vec3 dk2 = compute_geodesic_accel(p2, k2, rs, a_kerr, use_kerr);
+
+        vec3 p3  = pos   + 0.5 * dt * k2;
+        vec3 k3  = k_dir + 0.5 * dt * dk2;
+        vec3 dk3 = compute_geodesic_accel(p3, k3, rs, a_kerr, use_kerr);
+
+        vec3 p4  = pos   + dt * k3;
+        vec3 k4  = k_dir + dt * dk3;
+        vec3 dk4 = compute_geodesic_accel(p4, k4, rs, a_kerr, use_kerr);
+
+        pos   += (dt * 0.16666667) * (dx1 + 2.0 * (k2 + k3) + k4);
+        k_dir  = normalize(k_dir + (dt * 0.16666667) * (dk1 + 2.0 * (dk2 + dk3) + dk4));
+    } else {
+        vec3 dk1 = compute_geodesic_accel(pos, k_dir, rs, a_kerr, use_kerr);
+        vec3 p_mid = pos   + 0.5 * dt * k_dir;
+        vec3 k_mid = k_dir + 0.5 * dt * dk1;
+        vec3 dk2 = compute_geodesic_accel(p_mid, k_mid, rs, a_kerr, use_kerr);
+
+        pos   += dt * k_mid;
+        k_dir  = normalize(k_dir + dt * dk2);
+    }
+}
+
+/* ----------------------------------------------------------------------------
+ * Sample 3D Volumetric Accretion Disk Density & Radiative Transfer at Point P
+ * ---------------------------------------------------------------------------- */
+void sample_accretion_disk_volume(
+    vec3 pos,
+    vec3 ray_dir,
+    float step_len,
+    float time_sec,
+    inout vec3 accum_radiance,
+    inout float transmittance
+) {
+    float r_in   = ubo.disk_params.x;
+    float r_out  = ubo.disk_params.y;
+    float half_h = ubo.disk_params.z;
+
+    float abs_y = abs(pos.y);
+    if (abs_y > half_h * 1.35) {
+        return;
+    }
+
+    float r_cyl2 = dot(pos.xz, pos.xz);
+    if (r_cyl2 < r_in * r_in || r_cyl2 > r_out * r_out) {
+        return;
+    }
+
+    float r_cyl    = sqrt(r_cyl2);
+    float radial_u = clamp((r_cyl - r_in) / max(r_out - r_in, 0.001), 0.0, 1.0);
+    float local_h  = half_h * mix(0.32, 1.35, pow(radial_u, 0.65));
+
+    if (abs_y > local_h) {
+        return;
+    }
+
+    float vert_norm     = abs_y / max(local_h, 1e-4);
+    float vert_env      = exp(-3.2 * vert_norm * vert_norm) * smoothstep(1.0, 0.72, vert_norm);
+    float inner_taper   = smoothstep(0.0, 0.06, radial_u);
+    float outer_taper   = 1.0 - smoothstep(0.68, 1.0, radial_u);
+    float base_envelope = vert_env * inner_taper * outer_taper;
+    if (base_envelope <= 1e-3) {
+        return;
+    }
+
+    float mass_m  = ubo.metric_params.x;
+    float rs      = ubo.metric_params.y;
+    float a_kerr  = ubo.metric_params.w;
+    float sqrt_m  = sqrt(mass_m);
+    float omega_k = sqrt_m / (r_cyl * sqrt(r_cyl) + a_kerr * sqrt_m);
+
+    float phi         = atan(pos.z, pos.x);
+    float sheared_phi = phi - omega_k * time_sec * 4.5 + 3.2 * log(max(r_cyl / r_in, 1.0));
+
+    vec2  disk_uv     = vec2(cos(sheared_phi), sin(sheared_phi)) * (0.25 + 0.75 * radial_u) * 0.5 + 0.5;
+    float disk_w      = (pos.y / (2.0 * local_h)) + 0.5;
+    vec3  uvw_primary = vec3(disk_uv, clamp(disk_w, 0.05, 0.95));
+
+    float cam_dist = length(pos - ubo.cam_pos.xyz);
+    float mip_lod  = clamp(log2(max(cam_dist * 0.28, 1.0)) + 1.5, 1.5, 6.0);
+
+    vec4 vol1 = textureLod(u_vol_primary, uvw_primary, mip_lod);
+
+    float detail_r = vol1.g;
+    if (cam_dist < 18.0 * rs) {
+        vec3 uvw_detail = vec3(fract(disk_uv * 2.0), uvw_primary.z);
+        detail_r = textureLod(u_vol_detail, uvw_detail, mip_lod + 0.5).r;
+    }
+
+    float spiral_rings = 0.65 + 0.35 * sin(radial_u * 42.0 - sheared_phi * 2.0 + vol1.b * 4.0);
+    float raw_density  = (vol1.r * 0.72 + detail_r * 0.28) * spiral_rings;
+    float density      = max(raw_density - 0.18, 0.0) * base_envelope * ubo.disk_params.w;
+
+    if (density <= 1e-3) {
+        return;
+    }
+
+    float r_ratio   = max(r_cyl / r_in, 1.001);
+    float nt_factor = pow(r_ratio, -0.75) * pow(max(1.0 - sqrt(0.82 / r_ratio), 0.05), 0.25);
+    float temp_k    = ubo.thermal_params.x * clamp(nt_factor * 1.85, 0.12, 1.35)
+                    * mix(0.82, 1.28, vol1.a);
+
+    vec3  e_phi         = vec3(-sin(phi), 0.0, cos(phi));
+    float beta_d        = clamp(sqrt(rs / max(2.0 * (r_cyl - 0.85 * rs), 0.35 * rs)), 0.0, 0.72);
+    float cos_theta_los = dot(e_phi, -ray_dir);
+
+    float grav_redshift = ((ubo.flags.y & FLAG_REDSHIFT) != 0)
+                        ? sqrt(clamp(1.0 - 1.35 * rs / max(r_cyl, 1.45 * rs), 0.08, 1.0))
+                        : 1.0;
+
+    float doppler_denom = ((ubo.flags.y & FLAG_BEAMING) != 0)
+                        ? (1.0 - beta_d * cos_theta_los)
+                        : 1.0;
+
+    float g_factor = clamp(grav_redshift / max(doppler_denom, 0.15), 0.05, 3.50);
+
+    float lut_u      = clamp((temp_k - 1000.0) / 49000.0, 0.0, 1.0);
+    float lut_v      = clamp((g_factor - 0.05) / 3.45, 0.0, 1.0);
+    vec4  lut_sample = textureLod(u_blackbody_lut, vec2(lut_u, lut_v), 0.0);
+
+    vec3  blackbody_rgb = lut_sample.rgb;
+    float beaming_boost = ((ubo.flags.y & FLAG_BEAMING) != 0) ? lut_sample.a : 1.0;
+
+    float d_tau      = density * 1.65 * step_len;
+    float step_trans = exp(-d_tau);
+    float absorb_w   = 1.0 - step_trans;
+
+    float inner_rim_glow = 1.0 + 2.2 * exp(-radial_u * 9.5);
+    vec3  step_emission  = blackbody_rgb * beaming_boost * inner_rim_glow * 1.45;
+
+    accum_radiance += transmittance * absorb_w * step_emission;
+    transmittance  *= step_trans;
+}
+
+/* ----------------------------------------------------------------------------
+ * Tidally Deformed Planet Ellipsoid Ray Intersection
+ *
+ * Models tidal bulge & spaghettification along the radial vector toward the
+ * black hole: radial semi-axis stretches by (1 + stretch), while transverse
+ * axes compress by 1 / sqrt(1 + stretch) to conserve planetary volume.
+ * ---------------------------------------------------------------------------- */
+bool intersect_planet_ellipsoid(
+    vec3 ray_origin,
+    vec3 ray_dir,
+    float seg_len,
+    vec3 planet_center,
+    float planet_radius,
+    float spaghettification,
+    out float t_hit,
+    out vec3 hit_normal,
+    out vec3 local_uvw
+) {
+    vec3 radial_axis = normalize(planet_center);
+    float stretch    = 1.0 + clamp(spaghettification * 0.22, 0.0, 1.35);
+    float inv_rad    = 1.0 / stretch;
+    float inv_trans  = sqrt(stretch);
+
+    vec3 oc = ray_origin - planet_center;
+    vec3 oc_def  = oc      + radial_axis * dot(oc, radial_axis)      * (inv_rad * inv_trans - 1.0);
+    vec3 dir_def = ray_dir + radial_axis * dot(ray_dir, radial_axis) * (inv_rad * inv_trans - 1.0);
+    oc_def  *= inv_trans;
+    dir_def *= inv_trans;
+
+    float a = max(dot(dir_def, dir_def), 1e-6);
+    float b = dot(oc_def, dir_def);
+    float c = dot(oc_def, oc_def) - planet_radius * planet_radius;
+    float discriminant = b * b - a * c;
+
+    if (discriminant < 0.0) {
+        return false;
+    }
+
+    float sqrt_disc = sqrt(discriminant);
+    float t0 = (-b - sqrt_disc) / a;
+    float t1 = (-b + sqrt_disc) / a;
+
+    t_hit = t0;
+    if (t_hit < 0.0) {
+        t_hit = t1;
+    }
+    if (t_hit < 0.0 || t_hit > seg_len * 1.05) {
+        return false;
+    }
+
+    vec3 hit_pos = ray_origin + ray_dir * t_hit;
+    vec3 rel_pos = (hit_pos - planet_center) / max(planet_radius, 1e-4);
+    local_uvw    = rel_pos;
+
+    vec3 grad = rel_pos + radial_axis * dot(rel_pos, radial_axis) * (inv_rad * inv_rad * stretch - 1.0);
+    hit_normal = normalize(grad);
+    return true;
+}
+
+/* Shade a planet surface point with procedural continents/bands, energetic
+ * core magma fissures, exposed inner core, and relativistic Doppler/redshift */
+vec3 shade_planet(
+    int planet_idx,
+    vec3 hit_pos,
+    vec3 hit_normal,
+    vec3 local_uvw,
+    vec3 ray_dir,
+    float rs,
+    float time_sec
+) {
+    PlanetData pd = planet_buf.planets[planet_idx];
+
+    float core_temp_k       = pd.core_tidal_data.x;
+    float spaghettification = pd.core_tidal_data.y;
+    float core_radius_frac  = pd.core_tidal_data.z;
+    int   planet_type       = int(pd.core_tidal_data.w + 0.5);
+    float disruption        = pd.vel_disruption.w;
+    float proper_time       = pd.reserved_1.x;
+
+    /* Rotate local coordinates around planet spin axis using planet's proper time */
+    float spin_angle = proper_time * 1.2;
+    float cs = cos(spin_angle);
+    float sn = sin(spin_angle);
+    vec3  rot_uvw = vec3(
+        local_uvw.x * cs - local_uvw.z * sn,
+        local_uvw.y,
+        local_uvw.x * sn + local_uvw.z * cs
+    );
+
+    /* Procedural planetary surface albedo by type */
+    vec3 base_albedo = pd.surface_color.rgb;
+    float n_cont = noise3d(rot_uvw * 3.2 + vec3(float(planet_idx) * 3.7));
+    float n_det  = noise3d(rot_uvw * 9.5);
+
+    if (planet_type == 0 || planet_type == 3) {
+        /* Earth-like / Super-Earth: oceans, green/brown continents, polar ice caps, clouds */
+        float land_mask = smoothstep(0.46, 0.54, n_cont + 0.25 * (n_det - 0.5));
+        vec3  ocean_col = base_albedo * (0.75 + 0.25 * n_det);
+        vec3  land_col  = (planet_type == 0)
+                        ? mix(vec3(0.14, 0.42, 0.16), vec3(0.52, 0.42, 0.26), n_det)
+                        : mix(vec3(0.48, 0.32, 0.20), vec3(0.68, 0.50, 0.34), n_det);
+        base_albedo = mix(ocean_col, land_col, land_mask);
+
+        float ice_mask = smoothstep(0.72, 0.88, abs(rot_uvw.y) + 0.12 * (n_det - 0.5));
+        base_albedo = mix(base_albedo, vec3(0.92, 0.95, 1.0), ice_mask * (1.0 - clamp(disruption * 2.0, 0.0, 1.0)));
+
+        float clouds = smoothstep(0.55, 0.78, noise3d(rot_uvw * 5.0 + vec3(time_sec * 0.15)));
+        base_albedo = mix(base_albedo, vec3(0.95, 0.97, 1.0), clouds * 0.45 * (1.0 - clamp(spaghettification * 0.4, 0.0, 1.0)));
+    } else if (planet_type == 1 || planet_type == 4) {
+        /* Gas Giant / Ice Giant: zonal atmospheric bands and vortex storms */
+        float bands = 0.5 + 0.5 * sin(rot_uvw.y * 18.0 + n_cont * 4.0);
+        base_albedo = mix(base_albedo * 0.72, base_albedo * 1.28, bands);
+    }
+
+    /* Illumination from the black hole accretion disk */
+    vec3  light_dir = normalize(-hit_pos);
+    float ndotl     = max(dot(hit_normal, light_dir), 0.0);
+    float ambient   = 0.10;
+    vec3  diffuse   = base_albedo * (ambient + 1.15 * ndotl);
+
+    /* Rayleigh atmospheric Fresnel rim lighting */
+    float view_cos = max(dot(hit_normal, -ray_dir), 0.0);
+    float fresnel  = pow(1.0 - view_cos, 3.2);
+    vec3  rim      = pd.atmo_color.rgb * fresnel * 0.75;
+
+    /* Relativistic Gravitational Redshift & Doppler Factor */
+    float planet_r    = length(pd.pos_radius.xyz);
+    float grav_factor = ((ubo.flags.y & FLAG_REDSHIFT) != 0)
+                      ? sqrt(clamp(1.0 - rs / max(planet_r, rs * 1.02), 0.02, 1.0))
+                      : 1.0;
+
+    vec3  planet_vel    = pd.vel_disruption.xyz;
+    float v_radial      = dot(-ray_dir, planet_vel);
+    float doppler_denom = ((ubo.flags.y & FLAG_BEAMING) != 0)
+                        ? max(1.0 - v_radial, 0.20)
+                        : 1.0;
+    float g_factor      = clamp(grav_factor / doppler_denom, 0.05, 3.50);
+
+    /* Sample physical Planck Blackbody LUT for the planet's energetic central core */
+    float core_lut_u = clamp((core_temp_k - 1000.0) / 49000.0, 0.0, 1.0);
+    float core_lut_v = clamp((g_factor - 0.05) / 3.45, 0.0, 1.0);
+    vec3  core_blackbody_rgb = textureLod(u_blackbody_lut, vec2(core_lut_u, core_lut_v), 0.0).rgb;
+
+    /* Tectonic Magma Fissures & Energetic Core Exposure:
+     * Driven by core_temp_k, tidal stress (spaghettification), and Roche disruption.
+     * Even in normal orbit, deep views or high core energy show subtle core warmth;
+     * under tidal stress, crust fractures open to reveal the blazing 5,778 K+ core! */
+    float crack_pattern = 1.0 - abs(2.0 * noise3d(rot_uvw * 6.5) - 1.0);
+    float crack_sharp   = pow(clamp(crack_pattern, 0.0, 1.0), 5.0);
+    float stress_level  = clamp(spaghettification * 0.35 + disruption * 1.5, 0.02, 1.0);
+    float fissure_mask  = smoothstep(1.0 - stress_level * 0.75, 1.0, crack_sharp);
+
+    /* Central Core Sphere Projection (visible through deep fissures & tidal shredding) */
+    float center_align  = smoothstep(1.0 - core_radius_frac, 1.0, view_cos);
+    float core_exposure = clamp(disruption * 1.35 + stress_level * 0.30, 0.0, 1.0) * center_align;
+
+    float glow_intensity = pd.surface_color.w;
+    vec3  core_emission  = core_blackbody_rgb * (
+        fissure_mask * (1.2 + 2.5 * stress_level) +
+        core_exposure * (2.5 + 4.0 * disruption) +
+        glow_intensity * 0.35
+    );
+
+    float beaming_power = ((ubo.flags.y & FLAG_BEAMING) != 0) ? pow(g_factor, 3.0) : 1.0;
+    vec3  final_color   = (diffuse + rim) * grav_factor * beaming_power
+                        + core_emission * beaming_power;
+
+    return final_color;
+}
+
+/* Analytical Ray-Segment Atmosphere & Tidal Debris Shell Integration */
+vec3 sample_atmosphere_segment(
+    vec3 seg_start,
+    vec3 seg_dir,
+    float seg_len,
+    int planet_idx,
+    float rs
+) {
+    PlanetData pd = planet_buf.planets[planet_idx];
+    vec3  center      = pd.pos_radius.xyz;
+    float radius      = pd.pos_radius.w;
+    float atmo_height = pd.atmo_color.w;
+    float disruption  = pd.vel_disruption.w;
+
+    float outer_r = radius * (1.0 + max(atmo_height * 4.5, 0.08) + disruption * 1.2);
+    vec3  oc      = seg_start - center;
+    float b       = dot(oc, seg_dir);
+    float c       = dot(oc, oc) - outer_r * outer_r;
+    float disc    = b * b - c;
+
+    if (disc <= 0.0) {
+        return vec3(0.0);
+    }
+
+    float sqrt_d = sqrt(disc);
+    float t0     = max(-b - sqrt_d, 0.0);
+    float t1     = min(-b + sqrt_d, seg_len);
+    if (t1 <= t0) {
+        return vec3(0.0);
+    }
+
+    float t_mid       = 0.5 * (t0 + t1);
+    vec3  sample_pt   = seg_start + seg_dir * t_mid;
+    float dist_center = length(sample_pt - center);
+    if (dist_center <= radius * (1.0 - disruption * 0.35)) {
+        return vec3(0.0);
+    }
+
+    float shell_u    = clamp((dist_center - radius) / max(outer_r - radius, 1e-4), 0.0, 1.0);
+    float chord_frac = (t1 - t0) / max(outer_r, 1e-4);
+    float density    = exp(-shell_u * 3.5) * (1.0 - shell_u) * chord_frac;
+
+    float planet_r    = length(center);
+    float grav_factor = sqrt(clamp(1.0 - rs / max(planet_r, rs * 1.02), 0.05, 1.0));
+
+    vec3 glow = pd.atmo_color.rgb * (density * 0.55 * grav_factor);
+    if (disruption > 0.01 || pd.surface_color.w > 0.1) {
+        glow += pd.glow_color.rgb * (density * (0.45 * pd.surface_color.w + 1.8 * disruption));
+    }
+    return glow;
+}
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    int   W   = ubo.flags.z;
+    int   H   = ubo.flags.w;
+    if (pix.x >= W || pix.y >= H) {
+        return;
+    }
+
+    float frame_idx = ubo.thermal_params.z;
+    vec2  jitter    = subpixel_taa_jitter(frame_idx);
+    vec2  uv        = (vec2(pix) + vec2(0.5) + jitter) / vec2(float(W), float(H));
+    vec2  ndc       = uv * 2.0 - 1.0;
+
+    float tan_half_fov = ubo.cam_forward.w;
+    float aspect       = ubo.cam_right.w;
+
+    vec3 ray_dir = normalize(
+        ubo.cam_forward.xyz +
+        ndc.x * aspect * tan_half_fov * ubo.cam_right.xyz +
+        ndc.y * tan_half_fov * ubo.cam_up.xyz
+    );
+
+    /* Special Relativistic Camera Aberration */
+    float cam_beta = ubo.cam_up.w;
+    if (((ubo.flags.y & FLAG_ABERRATION) != 0) && cam_beta > 1e-4) {
+        vec3  n_vel = normalize(ubo.cam_vel_dir.xyz);
+        float gamma = ubo.cam_vel_dir.w;
+        float d_dot = dot(ray_dir, n_vel);
+        ray_dir = normalize(
+            (ray_dir + ((gamma - 1.0) * d_dot + gamma * cam_beta) * n_vel) /
+            (gamma * (1.0 + cam_beta * d_dot))
+        );
+    }
+
+    vec3  pos        = ubo.cam_pos.xyz;
+    vec3  k_dir      = ray_dir;
+    float time_sec   = ubo.cam_pos.w;
+
+    float rs         = ubo.metric_params.y;
+    float a_kerr     = ubo.metric_params.w;
+    float r_horizon  = ubo.radii_params.x;
+    float r_ph       = ubo.radii_params.y;
+    float r_disk_out = ubo.disk_params.y;
+    float disk_h_max = ubo.disk_params.z * 1.40;
+
+    int   active_planets = min(u_planet_count, 8);
+    float max_scene_r    = r_disk_out;
+    for (int pi = 0; pi < active_planets; ++pi) {
+        float pr = length(planet_buf.planets[pi].pos_radius.xyz)
+                 + planet_buf.planets[pi].pos_radius.w * 4.0;
+        max_scene_r = max(max_scene_r, pr);
+    }
+
+    float r_escape   = max(max_scene_r * 1.35, length(pos) * 1.05);
+
+    int   max_steps  = min(ubo.flags.x, 192);
+    float step_base  = max(ubo.thermal_params.y, 0.065);
+    bool  use_kerr   = ((ubo.flags.y & FLAG_KERR_SPIN) != 0);
+    bool  fine_ring  = ((ubo.flags.y & FLAG_PHOTON_RING) != 0);
+
+    vec3  accum_radiance = vec3(0.0);
+    float transmittance  = 1.0;
+    bool  captured_by_bh = false;
+    bool  hit_any_planet = false;
+
+    /* ========================================================================
+     * FAST-PATH BOUNDING SPHERE INTERSECTION (Includes Disk + Active Planets)
+     * ======================================================================== */
+    float r_bound = max_scene_r * 1.15;
+    float b_proj  = dot(pos, k_dir);
+    float c_sph   = dot(pos, pos) - r_bound * r_bound;
+    float disc    = b_proj * b_proj - c_sph;
+
+    if (c_sph > 0.0) {
+        if (disc <= 0.0 || b_proj >= 0.0) {
+            vec3  L_vec = cross(pos, k_dir);
+            float b_imp = max(length(L_vec), r_bound);
+            float defl  = (2.0 * rs / b_imp) + 0.7363 * (rs * rs) / (b_imp * b_imp);
+            vec3  perp  = normalize(cross(L_vec, k_dir));
+            k_dir       = normalize(k_dir + defl * perp);
+            max_steps   = 0;
+        } else {
+            float t_entry = -b_proj - sqrt(disc);
+            if (t_entry > 0.0) {
+                pos += k_dir * t_entry;
+            }
+        }
+    }
+
+    float dither = interleaved_gradient_noise(vec2(pix), frame_idx);
+    pos += k_dir * (step_base * 0.25 * dither);
+
+    float min_r_reached = 1e9;
+
+    /* ========================================================================
+     * MAIN ADAPTIVE RK4/RK2 NULL GEODESIC & VOLUMETRIC RAY-MARCHING LOOP
+     * ======================================================================== */
+    for (int step = 0; step < max_steps; ++step) {
+        float r = length(pos);
+        min_r_reached = min(min_r_reached, r);
+
+        if (r <= r_horizon * 1.01) {
+            captured_by_bh = true;
+            break;
+        }
+
+        if (r > r_escape && dot(pos, k_dir) > 0.0) {
+            vec3  L_vec = cross(pos, k_dir);
+            float b_imp = max(length(L_vec), r);
+            float rem_defl = rs / max(r, b_imp);
+            vec3  perp  = normalize(cross(L_vec, k_dir));
+            k_dir       = normalize(k_dir + rem_defl * perp);
+            break;
+        }
+
+        float dist_to_slab = max(abs(pos.y) - disk_h_max, 0.0);
+        for (int pi = 0; pi < active_planets; ++pi) {
+            float pr = planet_buf.planets[pi].pos_radius.w;
+            if (pr > 0.0) {
+                float d_p = max(length(pos - planet_buf.planets[pi].pos_radius.xyz) - pr * 2.5, 0.0);
+                dist_to_slab = min(dist_to_slab, d_p);
+            }
+        }
+
+        float horizon_scale = clamp((r - r_horizon) / rs, 0.035, 3.2);
+        float ph_dist       = (r - r_ph) / rs;
+        float ph_refinement = fine_ring ? (1.0 - 0.55 * exp(-(ph_dist * ph_dist) / 0.20)) : 1.0;
+
+        float d_lambda = step_base * horizon_scale * ph_refinement + dist_to_slab * 0.42;
+        d_lambda       = min(d_lambda, max(r - r_horizon, 0.04 * rs) * 0.65);
+
+        vec3 prev_pos = pos;
+
+        /* Advance Photon along Curved Spacetime Geodesic */
+        step_geodesic_adaptive(pos, k_dir, d_lambda, r, rs, a_kerr, use_kerr);
+
+        vec3  seg_vec = pos - prev_pos;
+        float seg_len = length(seg_vec);
+        vec3  seg_dir = (seg_len > 1e-6) ? (seg_vec / seg_len) : k_dir;
+
+        /* Sample 3D Volumetric Disk ONLY when segment crosses or lies inside slab */
+        if (min(abs(prev_pos.y), abs(pos.y)) <= disk_h_max || (prev_pos.y * pos.y < 0.0)) {
+            vec3 mid_pos = 0.5 * (prev_pos + pos);
+            sample_accretion_disk_volume(
+                mid_pos,
+                k_dir,
+                seg_len,
+                time_sec,
+                accum_radiance,
+                transmittance
+            );
+
+            if (transmittance < 0.008) {
+                transmittance = 0.0;
+                break;
+            }
+        }
+
+        /* Test Ray Segment Against All Active Tidally-Deformed Planets */
+        for (int pi = 0; pi < active_planets; ++pi) {
+            PlanetData pd = planet_buf.planets[pi];
+            float planet_radius = pd.pos_radius.w;
+            if (planet_radius <= 0.0) {
+                continue;
+            }
+
+            /* Sample analytical atmosphere & tidal debris shell along segment */
+            vec3 atmo = sample_atmosphere_segment(prev_pos, seg_dir, seg_len, pi, rs);
+            accum_radiance += transmittance * atmo;
+
+            float t_hit;
+            vec3  hit_normal;
+            vec3  local_uvw;
+            float spaghet = pd.core_tidal_data.y;
+
+            if (intersect_planet_ellipsoid(
+                    prev_pos, seg_dir, seg_len,
+                    pd.pos_radius.xyz, planet_radius, spaghet,
+                    t_hit, hit_normal, local_uvw)) {
+                vec3 hit_pos = prev_pos + seg_dir * t_hit;
+                vec3 planet_color = shade_planet(
+                    pi, hit_pos, hit_normal, local_uvw, seg_dir, rs, time_sec
+                );
+
+                float disruption = pd.vel_disruption.w;
+                float opacity    = 1.0 - disruption * 0.65;
+
+                accum_radiance += transmittance * planet_color * opacity;
+                transmittance  *= (1.0 - opacity);
+                hit_any_planet  = true;
+
+                if (transmittance < 0.008) {
+                    transmittance = 0.0;
+                    break;
+                }
+            }
+        }
+
+        if (transmittance <= 0.0) {
+            break;
+        }
+    }
+
+    /* ========================================================================
+     * CELESTIAL SPHERE BACKGROUND & GRAVITATIONAL EINSTEIN RING LENSING
+     * ======================================================================== */
+    if (!captured_by_bh && transmittance > 0.0) {
+        vec3 sky_hdr = textureLod(u_skybox_cube, k_dir, 0.0).rgb;
+
+        if (fine_ring && min_r_reached < r_ph * 1.45) {
+            float graze = exp(-pow(max(min_r_reached - r_ph, 0.0) / (0.12 * rs), 2.0));
+            sky_hdr *= (1.0 + 1.35 * graze);
+            accum_radiance += transmittance * vec3(1.0, 0.78, 0.52) * (0.42 * graze);
+        }
+
+        accum_radiance += transmittance * sky_hdr;
+    }
+
+    if (any(isnan(accum_radiance)) || any(isinf(accum_radiance))) {
+        accum_radiance = vec3(0.0);
+    }
+
+    float blend = hit_any_planet ? 0.0 : ubo.thermal_params.w;
+    vec3  final_hdr = accum_radiance;
+    if (blend > 0.001 && frame_idx > 0.5) {
+        vec3 prev_hdr = imageLoad(u_prev_hdr, pix).rgb;
+        final_hdr = mix(accum_radiance, prev_hdr, blend);
+    }
+
+    imageStore(u_out_hdr, pix, vec4(final_hdr, 1.0));
+}

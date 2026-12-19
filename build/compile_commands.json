@@ -1,0 +1,74 @@
+[
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc  -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -O3 -w -o CMakeFiles/glad.dir/external/glad/src/glad.c.o -c /home/srikar/Projects/BlackHoleSim/external/glad/src/glad.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/external/glad/src/glad.c",
+  "output": "CMakeFiles/glad.dir/external/glad/src/glad.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/main.c.o -c /home/srikar/Projects/BlackHoleSim/src/main.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/main.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/main.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/core/window.c.o -c /home/srikar/Projects/BlackHoleSim/src/core/window.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/core/window.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/core/window.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/core/vram_tracker.c.o -c /home/srikar/Projects/BlackHoleSim/src/core/vram_tracker.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/core/vram_tracker.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/core/vram_tracker.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/physics/blackhole_math.c.o -c /home/srikar/Projects/BlackHoleSim/src/physics/blackhole_math.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/physics/blackhole_math.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/physics/blackhole_math.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/physics/planet.c.o -c /home/srikar/Projects/BlackHoleSim/src/physics/planet.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/physics/planet.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/physics/planet.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/graphics/shader.c.o -c /home/srikar/Projects/BlackHoleSim/src/graphics/shader.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/graphics/shader.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/graphics/shader.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/graphics/volume_gen.c.o -c /home/srikar/Projects/BlackHoleSim/src/graphics/volume_gen.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/graphics/volume_gen.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/graphics/volume_gen.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/graphics/skybox.c.o -c /home/srikar/Projects/BlackHoleSim/src/graphics/skybox.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/graphics/skybox.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/graphics/skybox.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/graphics/postprocess.c.o -c /home/srikar/Projects/BlackHoleSim/src/graphics/postprocess.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/graphics/postprocess.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/graphics/postprocess.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/scene/camera.c.o -c /home/srikar/Projects/BlackHoleSim/src/scene/camera.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/scene/camera.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/scene/camera.c.o"
+},
+{
+  "directory": "/home/srikar/Projects/BlackHoleSim/build",
+  "command": "/usr/bin/cc -DSHADER_DIR=\\\"/home/srikar/Projects/BlackHoleSim/shaders\\\" -D_POSIX_C_SOURCE=200809L -I/home/srikar/Projects/BlackHoleSim/src -I/home/srikar/Projects/BlackHoleSim/external -I/home/srikar/Projects/BlackHoleSim/external/glad/include -O3 -DNDEBUG -std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Wformat=2 -Wundef -Wvla -Wmissing-prototypes -Wstrict-prototypes -O3 -march=native -mtune=native -ffast-math -funroll-loops -flto -DNDEBUG -o CMakeFiles/BlackHoleSim.dir/src/ui/hud.c.o -c /home/srikar/Projects/BlackHoleSim/src/ui/hud.c",
+  "file": "/home/srikar/Projects/BlackHoleSim/src/ui/hud.c",
+  "output": "CMakeFiles/BlackHoleSim.dir/src/ui/hud.c.o"
+}
+]

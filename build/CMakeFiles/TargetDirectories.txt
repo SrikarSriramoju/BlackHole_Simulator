@@ -1,0 +1,4 @@
+/home/srikar/Projects/BlackHoleSim/build/CMakeFiles/glad.dir
+/home/srikar/Projects/BlackHoleSim/build/CMakeFiles/BlackHoleSim.dir
+/home/srikar/Projects/BlackHoleSim/build/CMakeFiles/edit_cache.dir
+/home/srikar/Projects/BlackHoleSim/build/CMakeFiles/rebuild_cache.dir

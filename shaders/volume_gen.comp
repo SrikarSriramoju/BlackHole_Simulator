@@ -1,0 +1,113 @@
+#version 450 core
+
+/* ============================================================================
+ * Shader: shaders/volume_gen.comp
+ * Purpose: Synthesizes the two 3D RGBA16F Volumetric Accretion Disk textures:
+ *          - Mode 0: Primary 1024x1024x128 3D Volume (1170.29 MB with mips)
+ *            Channels:
+ *              R: Multi-octave 3D Fractional Brownian Motion (FBM) plasma density
+ *              G: High-frequency Worley/cellular curl turbulence
+ *              B: Logarithmic spiral density wave phase perturbation
+ *              A: Local magnetorotational temperature fluctuation multiplier
+ *          - Mode 1: Secondary 512x512x128 3D MRI Detail Volume (292.57 MB)
+ *            High-frequency filamentary shear wisps for close-up camera orbits.
+ * ============================================================================ */
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+
+layout(rgba16f, binding = 0) writeonly uniform image3D u_out_volume;
+
+uniform vec3  u_volume_dims;
+uniform int   u_volume_mode;
+uniform int   u_z_offset;
+uniform float u_seed_offset;
+
+/* ----------------------------------------------------------------------------
+ * Seamless Tileable 3D Gradient Hash & Value/Perlin-Style Noise
+ * Periodic modulo wrapping ensures zero seam artifacts across azimuthal angle phi
+ * ---------------------------------------------------------------------------- */
+vec3 hash33_periodic(ivec3 p, int period_xy, float seed) {
+    ivec3 w = ivec3(
+        ((p.x % period_xy) + period_xy) % period_xy,
+        ((p.y % period_xy) + period_xy) % period_xy,
+        p.z
+    );
+    uvec3 q = uvec3(w) * uvec3(1597334673U, 3812015801U, 2798796415U) + uint(seed * 1024.0);
+    q = (q.x ^ q.y ^ q.z) * uvec3(1597334673U, 3812015801U, 2798796415U);
+    return -1.0 + 2.0 * vec3(q) * (1.0 / float(0xFFFFFFFFU));
+}
+
+float gradient_noise_periodic(vec3 p, int period_xy, float seed) {
+    ivec3 i = ivec3(floor(p));
+    vec3  f = fract(p);
+    vec3  u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float n000 = dot(hash33_periodic(i + ivec3(0,0,0), period_xy, seed), f - vec3(0,0,0));
+    float n100 = dot(hash33_periodic(i + ivec3(1,0,0), period_xy, seed), f - vec3(1,0,0));
+    float n010 = dot(hash33_periodic(i + ivec3(0,1,0), period_xy, seed), f - vec3(0,1,0));
+    float n110 = dot(hash33_periodic(i + ivec3(1,1,0), period_xy, seed), f - vec3(1,1,0));
+    float n001 = dot(hash33_periodic(i + ivec3(0,0,1), period_xy, seed), f - vec3(0,0,1));
+    float n101 = dot(hash33_periodic(i + ivec3(1,0,1), period_xy, seed), f - vec3(1,0,1));
+    float n011 = dot(hash33_periodic(i + ivec3(0,1,1), period_xy, seed), f - vec3(0,1,1));
+    float n111 = dot(hash33_periodic(i + ivec3(1,1,1), period_xy, seed), f - vec3(1,1,1));
+
+    return mix(
+        mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+        u.z
+    ) * 0.5 + 0.5;
+}
+
+float fbm_tileable(vec3 uvw, int base_freq, int octaves, float seed) {
+    float val  = 0.0;
+    float amp  = 0.5;
+    int   freq = base_freq;
+
+    for (int i = 0; i < octaves; ++i) {
+        val  += amp * gradient_noise_periodic(uvw * float(freq), freq, seed + float(i) * 19.3);
+        freq *= 2;
+        amp  *= 0.5;
+    }
+    return clamp(val, 0.0, 1.0);
+}
+
+void main() {
+    ivec3 vox = ivec3(
+        int(gl_GlobalInvocationID.x),
+        int(gl_GlobalInvocationID.y),
+        int(gl_GlobalInvocationID.z) + u_z_offset
+    );
+
+    ivec3 dims = ivec3(u_volume_dims);
+    if (vox.x >= dims.x || vox.y >= dims.y || vox.z >= dims.z) {
+        return;
+    }
+
+    vec3 uvw = (vec3(vox) + 0.5) / u_volume_dims;
+
+    if (u_volume_mode == 0) {
+        /* Primary 1024x1024x128 Accretion Disk Turbulence Volume */
+        float fbm_base = fbm_tileable(uvw, 4, 5, u_seed_offset + 1.0);
+        float fbm_curl = fbm_tileable(uvw + vec3(0.23, 0.71, 0.13), 8, 4, u_seed_offset + 37.0);
+
+        /* Domain-warped plasma filaments simulating Magnetorotational Instability (MRI) */
+        vec3  warped_uvw = uvw + 0.08 * (vec3(fbm_base, fbm_curl, 0.5) - 0.5);
+        float density    = fbm_tileable(warped_uvw, 6, 5, u_seed_offset + 91.0);
+
+        /* Ridged multifractal shock fronts for spiral density waves */
+        float ridge      = 1.0 - abs(2.0 * fbm_curl - 1.0);
+        float spiral_mod = pow(ridge, 2.2);
+
+        /* Local temperature hotspot variation */
+        float temp_var   = clamp(0.5 * density + 0.5 * spiral_mod, 0.0, 1.0);
+
+        imageStore(u_out_volume, vox, vec4(density, fbm_curl, spiral_mod, temp_var));
+    } else {
+        /* Secondary 512x512x128 High-Frequency MRI Detail Volume */
+        float fine1 = fbm_tileable(uvw, 12, 4, u_seed_offset + 211.0);
+        float fine2 = fbm_tileable(uvw + vec3(0.41, 0.19, 0.63), 16, 4, u_seed_offset + 317.0);
+        float wisps = pow(1.0 - abs(2.0 * fine1 - 1.0), 1.8);
+
+        imageStore(u_out_volume, vox, vec4(wisps, fine2, fine1, wisps * fine2));
+    }
+}
